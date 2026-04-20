@@ -9,7 +9,7 @@
     <div class="panels">
       <div class="panel-3d">
         <iframe
-          src="/projects/spot"
+          src="/src/spot"
           frameborder="0"
           allow="autoplay"
         />
