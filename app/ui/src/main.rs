@@ -225,7 +225,7 @@ const SPOT_RESOURCES: &[Panel] = &[Panel::Spot];
 const KINEMATICS_RESOURCES: &[Panel] = &[Panel::NotebookKinematics];
 const INVERSE_KINEMATICS_RESOURCES: &[Panel] = &[Panel::NotebookInverseKinematics];
 const WIGGLYSTUFF_RESOURCES: &[Panel] = &[Panel::NotebookWigglystuff];
-const PANEL_KIT_RESOURCES: &[Panel] = &[Panel::PanelKitPage, Panel::PanelKitWebDemo, Panel::PanelKitTuiDemo];
+const PANEL_KIT_RESOURCES: &[Panel] = &[Panel::PanelKitPage];
 const ALL_PROJECT_RESOURCES: &[Panel] = &[
     Panel::BirdNix,
     Panel::Consortium,
