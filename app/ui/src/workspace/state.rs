@@ -2,6 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use dioxus::prelude::*;
 use panel_kit::store::LocalStorageLayoutStore;
+use panel_kit::input::use_tile_drag_frames;
 use panel_kit::surface::{observe_viewport, surface_profile, viewport_size};
 use panel_kit_core::frame::{
     project_into, ChromeProjectionInput, Placement, ProjectedFrame, ProjectionBuffer,
@@ -74,6 +75,16 @@ pub(crate) fn mount_viewport_observer<K: PanelKind>(workspace: &PanelWorkspace<K
             policy: ResizePolicy::ScaleFloating,
         });
     }));
+}
+
+/// Tick a landing or retargeting tile drag from the browser frame clock.
+pub(crate) fn drive_tile_drag<K: PanelKind>(workspace: &PanelWorkspace<K>) {
+    let animating = workspace
+        .snapshot
+        .read()
+        .tile_drag
+        .is_some_and(|tile| tile.animating());
+    use_tile_drag_frames(animating, workspace_event_handler(workspace));
 }
 
 pub(crate) fn project_workspace<'frame, K: PanelKind>(
