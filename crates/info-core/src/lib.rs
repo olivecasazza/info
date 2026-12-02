@@ -32,6 +32,11 @@ pub struct Project {
     pub link: &'static str,
     /// External links rendered as a row beneath the description.
     pub links: &'static [Link],
+    /// Dated milestones, oldest first; the first opens the project's branch.
+    pub milestones: &'static [Milestone],
+    /// Still in development: its branch stays open to the present instead of
+    /// merging back at the last milestone.
+    pub active: bool,
 }
 
 /// A titled group of [`Project`]s (`libraries`, `projects`, `notebooks`).
@@ -43,6 +48,47 @@ pub struct Category {
     pub items: &'static [Project],
 }
 
+/// A UTC calendar date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Date {
+    /// Year, e.g. `2026`.
+    pub year: u16,
+    /// Month, `1..=12`.
+    pub month: u8,
+    /// Day of the month, `1..=31`.
+    pub day: u8,
+}
+
+const fn date(year: u16, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+/// What a [`Milestone`] marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MilestoneKind {
+    /// The work began.
+    Start,
+    /// A notable change.
+    Change,
+    /// A tagged release.
+    Release,
+}
+
+/// One dated event in a project's history.
+#[derive(Clone, Copy, Debug)]
+pub struct Milestone {
+    /// When it happened.
+    pub date: Date,
+    /// What it marks.
+    pub kind: MilestoneKind,
+    /// One-line caption.
+    pub text: &'static str,
+}
+
+const fn milestone(date: Date, kind: MilestoneKind, text: &'static str) -> Milestone {
+    Milestone { date, kind, text }
+}
+
 /// One position held at a [`Experience`] company.
 #[derive(Clone, Copy, Debug)]
 pub struct Role {
@@ -52,6 +98,29 @@ pub struct Role {
     pub end: &'static str,
     /// Role title / description.
     pub description: &'static str,
+    /// What the role did, in order; renderers without dates spread them
+    /// evenly across the role's years.
+    pub highlights: &'static [Highlight],
+}
+
+/// One thing a [`Role`] did, with a public reference when there is one.
+#[derive(Clone, Copy, Debug)]
+pub struct Highlight {
+    /// One-line caption.
+    pub text: &'static str,
+    /// Public page about the subject.
+    pub link: Option<&'static str>,
+}
+
+const fn note(text: &'static str) -> Highlight {
+    Highlight { text, link: None }
+}
+
+const fn linked(text: &'static str, link: &'static str) -> Highlight {
+    Highlight {
+        text,
+        link: Some(link),
+    }
 }
 
 /// A company/school and the roles held there.
@@ -67,6 +136,17 @@ pub struct Experience {
 pub fn projects() -> &'static [Category] {
     PROJECTS
 }
+
+/// The site's own history, oldest first: the trunk the projects branch from.
+pub fn site_milestones() -> &'static [Milestone] {
+    SITE_MILESTONES
+}
+
+static SITE_MILESTONES: &[Milestone] = &[
+    milestone(date(2022, 9, 3), MilestoneKind::Start, "first commit"),
+    milestone(date(2023, 7, 9), MilestoneKind::Change, "rebuilt in Nuxt"),
+    milestone(date(2026, 6, 16), MilestoneKind::Change, "rebuilt in Rust on panel-kit"),
+];
 
 /// The experience list, most recent first. Ported from `ExperienceList.vue`.
 pub fn experiences() -> &'static [Experience] {
@@ -110,6 +190,11 @@ static PROJECTS: &[Category] = &[
                     Link { label: "source", url: "https://github.com/olivecasazza/bird-nix" },
                     Link { label: "Hydra", url: "https://hydra.casazza.io/jobset/bird-nix/main" },
                 ],
+                milestones: &[
+                    milestone(date(2026, 4, 20), MilestoneKind::Start, "first commit"),
+                    milestone(date(2026, 4, 20), MilestoneKind::Change, "live REPL on this site"),
+                ],
+                active: true,
             },
             Project {
                 heading: "consortium",
@@ -120,6 +205,12 @@ static PROJECTS: &[Category] = &[
                     Link { label: "Hydra", url: "https://hydra.casazza.io/jobset/consortium/main" },
                     Link { label: "cachix", url: "https://consortium.cachix.org" },
                 ],
+                milestones: &[
+                    milestone(date(2026, 1, 5), MilestoneKind::Start, "first commit"),
+                    milestone(date(2026, 4, 13), MilestoneKind::Release, "v1.0.0"),
+                    milestone(date(2026, 11, 4), MilestoneKind::Release, "adapters 0.3.2: slurm, ray, skypilot, nix, ansible"),
+                ],
+                active: true,
             },
             Project {
                 heading: "panel-kit",
@@ -131,6 +222,14 @@ static PROJECTS: &[Category] = &[
                     Link { label: "definitely-not-crosswords", url: "https://github.com/olivecasazza/definitely-not-crosswords" },
                     Link { label: "bird-nix", url: "https://github.com/olivecasazza/bird-nix" },
                 ],
+                milestones: &[
+                    milestone(date(2026, 6, 10), MilestoneKind::Start, "v0.1.0"),
+                    milestone(date(2026, 6, 16), MilestoneKind::Change, "this site moves onto panel-kit"),
+                    milestone(date(2026, 7, 28), MilestoneKind::Release, "v0.3.0"),
+                    milestone(date(2026, 9, 16), MilestoneKind::Release, "v1.1.0"),
+                    milestone(date(2026, 11, 21), MilestoneKind::Release, "v2.0.0: tiles lift, follow and swap"),
+                ],
+                active: true,
             },
         ],
     },
@@ -147,6 +246,11 @@ static PROJECTS: &[Category] = &[
                     Link { label: "Hydra", url: "https://hydra.casazza.io/jobset/hephaestus/main" },
                     Link { label: "cachix", url: "https://hephaestus.cachix.org" },
                 ],
+                milestones: &[
+                    milestone(date(2026, 4, 12), MilestoneKind::Start, "first commit"),
+                    milestone(date(2026, 4, 20), MilestoneKind::Change, "case study on this site"),
+                ],
+                active: true,
             },
             Project {
                 heading: "Flocking",
@@ -156,6 +260,11 @@ static PROJECTS: &[Category] = &[
                     Link { label: "demo", url: "/src/flock" },
                     Link { label: "source", url: "https://github.com/olivecasazza/info/tree/main/wasm/flock" },
                 ],
+                milestones: &[
+                    milestone(date(2022, 9, 4), MilestoneKind::Start, "boids in WASM"),
+                    milestone(date(2026, 6, 16), MilestoneKind::Change, "ported to a Bevy panel"),
+                ],
+                active: false,
             },
             Project {
                 heading: "Spot Gym",
@@ -168,6 +277,11 @@ static PROJECTS: &[Category] = &[
                     Link { label: "source", url: "https://github.com/olivecasazza/skypilot-env" },
                     Link { label: "walk replay", url: "https://app.rerun.io/?url=https://storage.googleapis.com/nixlab-spot-reruns/demos/spot-walk-current.rrd" },
                 ],
+                milestones: &[
+                    milestone(date(2026, 5, 2), MilestoneKind::Start, "first commit"),
+                    milestone(date(2026, 5, 3), MilestoneKind::Change, "physics replays in the browser"),
+                ],
+                active: true,
             },
             Project {
                 heading: "Conduit",
@@ -177,6 +291,12 @@ static PROJECTS: &[Category] = &[
                     Link { label: "demo", url: "/src/pipedream" },
                     Link { label: "source", url: "https://github.com/olivecasazza/info/tree/main/wasm/pipedream" },
                 ],
+                milestones: &[
+                    milestone(date(2025, 12, 31), MilestoneKind::Start, "first commit, as ethernet-3dpipes"),
+                    milestone(date(2026, 1, 11), MilestoneKind::Change, "renamed pipedream"),
+                    milestone(date(2026, 6, 16), MilestoneKind::Change, "ported to a Bevy panel"),
+                ],
+                active: false,
             },
         ],
     },
@@ -191,6 +311,11 @@ static PROJECTS: &[Category] = &[
                     label: "source",
                     url: "https://github.com/olivecasazza/SDSU-CS556-Workspace/blob/master/a4/p4.ipynb",
                 }],
+                milestones: &[
+                    milestone(date(2019, 11, 30), MilestoneKind::Start, "first commit"),
+                    milestone(date(2023, 11, 4), MilestoneKind::Change, "published to the notebooks site"),
+                ],
+                active: false,
             },
             Project {
                 heading: "Inverse Kinematics Approximation",
@@ -200,6 +325,11 @@ static PROJECTS: &[Category] = &[
                     label: "source",
                     url: "https://github.com/olivecasazza/SDSU-CS556-Workspace/blob/master/a3/Assignment%203%2C%20Part%202.ipynb",
                 }],
+                milestones: &[
+                    milestone(date(2019, 11, 6), MilestoneKind::Start, "first commit"),
+                    milestone(date(2023, 11, 4), MilestoneKind::Change, "published to the notebooks site"),
+                ],
+                active: false,
             },
             Project {
                 heading: "Wigglystuff Demos",
@@ -209,6 +339,8 @@ static PROJECTS: &[Category] = &[
                     label: "source",
                     url: "https://github.com/olivecasazza/notebooks/blob/main/content/pyodide/wigglystuff/wigglystuff_demos.py",
                 }],
+                milestones: &[milestone(date(2026, 5, 18), MilestoneKind::Start, "first commit")],
+                active: false,
             },
         ],
     },
@@ -221,6 +353,14 @@ static EXPERIENCES: &[Experience] = &[
             start: "2024",
             end: "present",
             description: "Systems Engineer",
+            highlights: &[
+                note("macOS device and build-machine management"),
+                note("on-prem inference"),
+                note("IdP integrations"),
+                note("GCP infrastructure"),
+                note("Okta administration"),
+                note("Ansible automation"),
+            ],
         }],
     },
     Experience {
@@ -229,6 +369,23 @@ static EXPERIENCES: &[Experience] = &[
             start: "2024",
             end: "2024",
             description: "Senior HPC Data Analyst",
+            highlights: &[
+                linked(
+                    "validation work across 4 HPC clusters, Eos among them",
+                    "https://blogs.nvidia.com/blog/eos/",
+                ),
+                note("health trends: GPU faults, node availability, job failures"),
+                note("Excel and Splunk, fluently"),
+                linked("a Plotly plugin for Splunk", "https://plotly.com/"),
+                linked(
+                    "H200 errors, all accounted for: regex, DBSCAN, brute force",
+                    "https://en.wikipedia.org/wiki/DBSCAN",
+                ),
+                linked(
+                    "drafted reports alongside the T5Ts",
+                    "https://fortune.com/2024/12/13/jensen-huang-email-nvidia-management-leadership-top-5-things-t5t",
+                ),
+            ],
         }],
     },
     Experience {
@@ -238,11 +395,19 @@ static EXPERIENCES: &[Experience] = &[
                 start: "2021",
                 end: "2023",
                 description: "Cloud Tools Software Engineer",
+                highlights: &[
+                    note("Kubernetes operator for physical test devices"),
+                    note("on-demand secure remote connections to devices"),
+                ],
             },
             Role {
                 start: "2020",
                 end: "2021",
                 description: "Programmer Analyst",
+                highlights: &[
+                    note("visualized search engine results"),
+                    note("optimized search result quality"),
+                ],
             },
         ],
     },
@@ -252,6 +417,7 @@ static EXPERIENCES: &[Experience] = &[
             start: "2015",
             end: "2019",
             description: "Bachelor\u{2019}S Degree In Computer Science",
+            highlights: &[],
         }],
     },
     Experience {
@@ -260,6 +426,7 @@ static EXPERIENCES: &[Experience] = &[
             start: "2018",
             end: "2019",
             description: "Full Stack Software Engineer",
+            highlights: &[],
         }],
     },
     Experience {
@@ -268,6 +435,7 @@ static EXPERIENCES: &[Experience] = &[
             start: "2015",
             end: "2018",
             description: "Systems and Avionics Engineer",
+            highlights: &[],
         }],
     },
 ];
