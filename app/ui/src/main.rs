@@ -5,7 +5,7 @@
 //! plus per-project resource panels ported from the old Nuxt components:
 //!
 //! - **Info** — `ExperienceList.vue`: the experience list.
-//! - **Projects** — `ProjectsWrapper.vue`: the project / library / notebook list.
+//! - **Projects** — the site's history as a trace rail, each project a branch.
 //! - **Featured** — workspace context; demos/pages open as separate panels.
 
 use std::rc::Rc;
@@ -20,8 +20,9 @@ use panel_kit_core::frame::{Placement, TileFillOrder};
 use panel_kit_core::widgets::trace::{
     facts::Expansion,
     query::GraphState,
-    rails::{vertical_with, RailOptions},
-    sample,
+    rails::{chip_text, vertical_for, vertical_with, LaneColumns, RailOptions, RailView, Stamp},
+    sample, time, Edge, EdgeKind, Event as TraceEvent, EventKind, ItemRef, Lane, LaneKind, Micros,
+    SessionTree, Source,
 };
 use panel_kit_core::{Mode, SurfaceClass};
 use serde::{Deserialize, Serialize};
@@ -554,23 +555,24 @@ fn reveal_panel(workspace: &workspace::state::PanelWorkspace<Panel>, kind: Panel
     });
 }
 
+/// Brings a panel forward in `workspace`; see [`reveal_panel`].
+fn panel_revealer(workspace: &workspace::state::PanelWorkspace<Panel>) -> EventHandler<Panel> {
+    let workspace = workspace.clone();
+    EventHandler::new(move |kind| reveal_panel(&workspace, kind))
+}
+
 /// The two ways to run panel-kit's own demo, offered wherever it is described.
-fn demo_actions(
-    workspace: &workspace::state::PanelWorkspace<Panel>,
-    class: &'static str,
-) -> Element {
-    let web = workspace.clone();
-    let tui = workspace.clone();
+fn demo_actions(reveal: EventHandler<Panel>, class: &'static str) -> Element {
     rsx! {
         div { class: "{class}",
             button {
                 class: "proj-act",
-                onclick: move |_| reveal_panel(&web, Panel::PanelKitWebDemo),
+                onclick: move |_| reveal.call(Panel::PanelKitWebDemo),
                 "↳ web demo"
             }
             button {
                 class: "proj-act",
-                onclick: move |_| reveal_panel(&tui, Panel::PanelKitTuiDemo),
+                onclick: move |_| reveal.call(Panel::PanelKitTuiDemo),
                 "↳ terminal demo"
             }
         }
@@ -578,51 +580,305 @@ fn demo_actions(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Projects Panel — Always shows the list
+// Projects Panel — the site's history as a trunk, each project a branch
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Trace item of the projects rail: the site itself, whose history is the
+/// trunk every project branches from.
+const SITE_ITEM: &str = "info";
+
+/// One trace for a rail: its events, the item they belong to, and the
+/// branches they sit on.
+struct TraceData {
+    events: Vec<TraceEvent>,
+    item: ItemRef,
+    tree: SessionTree,
+}
+
+/// Lay `data` out as a closed rail under `options`.
+fn rail_view(data: &TraceData, options: &RailOptions) -> RailView {
+    vertical_for(&data.events, &data.item, &data.tree, &Expansion::new(), options)
+        .view(options)
+}
+
+fn milestone_at(date: info_core::Date) -> Micros {
+    time::from_utc(date.year.into(), date.month.into(), date.day.into(), 12, 0, 0)
+}
+
+fn milestone_event(id: String, milestone: &info_core::Milestone, agent: &str) -> TraceEvent {
+    let kind = match milestone.kind {
+        info_core::MilestoneKind::Start => EventKind::BranchHead,
+        info_core::MilestoneKind::Change => EventKind::Commit,
+        info_core::MilestoneKind::Release => EventKind::RunFinished,
+    };
+    TraceEvent::new(id, milestone_at(milestone.date), kind)
+        .source(Source::Git)
+        .agent(agent)
+        .item(SITE_ITEM)
+        .summary(milestone.text)
+}
+
+/// Every milestone as one vertical trace: the site's own on the trunk, each
+/// project's on a branch forked at its first milestone and merged back at
+/// its last unless the project is still active.
+fn project_rail() -> TraceData {
+    let mut events: Vec<TraceEvent> = info_core::site_milestones()
+        .iter()
+        .enumerate()
+        .map(|(n, milestone)| milestone_event(format!("{SITE_ITEM}:{n}"), milestone, SITE_ITEM))
+        .collect();
+    let mut tree = SessionTree {
+        agent: Some(SITE_ITEM.to_owned()),
+        ..SessionTree::default()
+    };
+    for index in 0..info_core::project_count() {
+        let Some((_, project)) = info_core::project_at(index) else {
+            continue;
+        };
+        let (Some(first), Some(last)) = (project.milestones.first(), project.milestones.last())
+        else {
+            continue;
+        };
+        let from = milestone_at(first.date);
+        let to = milestone_at(last.date);
+        events.extend(project.milestones.iter().enumerate().map(|(n, milestone)| {
+            milestone_event(format!("p{index}:{n}"), milestone, project.heading)
+        }));
+        push_branch(
+            &mut tree,
+            SITE_ITEM,
+            Branch {
+                id: format!("project:{index}"),
+                label: project.heading,
+                agent: project.heading.to_owned(),
+                parent: None,
+                from,
+                to,
+                merge: (!project.active).then_some(to),
+            },
+        );
+    }
+    TraceData {
+        events,
+        item: ItemRef {
+            id: SITE_ITEM.to_owned(),
+            status: Some("in_progress".to_owned()),
+        },
+        tree,
+    }
+}
+
+/// Flattened project index of a project milestone's row id (`p<index>:<n>`);
+/// `None` for the site's own rows.
+fn project_index(row_id: &str) -> Option<usize> {
+    row_id.strip_prefix('p')?.split_once(':')?.0.parse().ok()
+}
+
+/// The list beside the rail names the projects, so only the site's own
+/// trunk rows carry a chip.
+fn label_project_rows(view: &mut RailView) {
+    let Some(canvas) = view.canvas.as_mut() else {
+        return;
+    };
+    for row in &mut canvas.rows {
+        let project = project_index(&row.row_id).and_then(info_core::project_at);
+        let owner = project.map_or(SITE_ITEM, |(_, project)| project.heading);
+        row.title = format!("{} · {owner} · {}", &row.iso[..10], row.label);
+        row.chip = project.is_none().then(|| chip_text(SITE_ITEM));
+    }
+}
+
 fn projects_panel(workspace: &workspace::state::PanelWorkspace<Panel>) -> Element {
+    let open = workspace.clone();
+    rsx! {
+        ProjectsPanel {
+            on_open: move |link: &'static str| {
+                open_project_resources(&open, resources_for_project(link))
+            },
+            on_reveal: panel_revealer(workspace),
+        }
+    }
+}
+
+/// Keeps the projects list and its rail in step. Scrolling the list sends
+/// the index of the project crossing a focus line and centers that project's
+/// rows on the rail; a `project-focus` event on the list (a rail click)
+/// centers that project in the list instead.
+///
+/// The focus line rests at the list's vertical middle. Within half a screen
+/// of either end it travels with the scroll to that edge, so the first
+/// project is focused at the top without empty headroom and the last
+/// screenful of projects still each take a turn.
+const PROJECTS_SYNC_JS: &str = r#"
+const ready = () => document.getElementById("projects-list") && document.getElementById("projects-rail-col");
+while (!ready()) await new Promise(requestAnimationFrame);
+const list = document.getElementById("projects-list");
+const rail = document.getElementById("projects-rail-col");
+let active = -1;
+let steering = false;
+const top = (el, box) => el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+const INSET = 24;
+const middle = (box) => box.clientHeight / 2;
+const line = () => {
+  const half = middle(list);
+  const remaining = list.scrollHeight - list.clientHeight - list.scrollTop;
+  if (list.scrollTop < half - INSET) return INSET + list.scrollTop;
+  if (remaining < half - INSET) return list.clientHeight - INSET - remaining;
+  return half;
+};
+const follow = (index) => {
+  const rows = rail.querySelectorAll(`li[id^="projects-rail-row-p${index}:"]`);
+  if (!rows.length) return;
+  const first = top(rows[0], rail);
+  const last = top(rows[rows.length - 1], rail) + rows[rows.length - 1].offsetHeight;
+  rail.scrollTo({ top: rail.scrollTop + (first + last) / 2 - middle(rail), behavior: "smooth" });
+};
+const pick = () => {
+  if (steering) return;
+  const entries = list.querySelectorAll("[data-project]");
+  if (!entries.length) return;
+  const at = line();
+  let current = entries[0];
+  for (const entry of entries) {
+    if (top(entry, list) > at) break;
+    current = entry;
+  }
+  const index = Number(current.dataset.project);
+  if (index === active) return;
+  active = index;
+  dioxus.send(index);
+  follow(index);
+};
+list.addEventListener("scroll", pick, { passive: true });
+list.addEventListener("scrollend", () => { steering = false; });
+pick();
+list.addEventListener("project-focus", ({ detail: index }) => {
+  const entry = list.querySelector(`[data-project="${index}"]`);
+  if (!entry) return;
+  active = index;
+  follow(index);
+  const delta = top(entry, list) + entry.offsetHeight / 2 - middle(list);
+  if (Math.abs(delta) < 1) return;
+  steering = true;
+  list.scrollTo({ top: list.scrollTop + delta, behavior: "smooth" });
+});
+// Stay alive: dioxus.send needs a running eval.
+await new Promise(() => {});
+"#;
+
+/// The grouped project list beside the projects rail, scrolled together: the
+/// project at the top of the list lights its branch on the rail, and a rail
+/// row opens its project and scrolls the list to it.
+#[component]
+fn ProjectsPanel(on_open: EventHandler<&'static str>, on_reveal: EventHandler<Panel>) -> Element {
+    let rail = use_hook(|| Rc::new(project_rail()));
+    let mut active = use_signal(|| None::<usize>);
+    use_future(move || async move {
+        let mut sync = document::eval(PROJECTS_SYNC_JS);
+        while let Ok(index) = sync.recv::<usize>().await {
+            active.set(Some(index));
+        }
+    });
+
+    let mut view = rail_view(
+        &rail,
+        &RailOptions {
+            title: "projects timeline".to_owned(),
+            heading: false,
+            dom_id: "projects-rail".to_owned(),
+            on_select: true,
+            separators: true,
+            stamp: Some(Stamp::Month),
+            ..RailOptions::default()
+        },
+    );
+    label_project_rows(&mut view);
+    let focus = active().map(|index| {
+        let rows = format!("#projects-rail li[id^=\"projects-rail-row-p{index}:\"]");
+        format!(
+            "#projects-rail .pk-tr-rail-row {{ opacity: 0.4; }}\n\
+             {rows} {{ opacity: 1; }}\n\
+             {rows} .pk-tr-rail-label {{ color: var(--color-primary); }}"
+        )
+    });
+    let mut next = 0;
+    let groups: Vec<_> = info_core::projects()
+        .iter()
+        .map(|category| {
+            let items: Vec<_> = category
+                .items
+                .iter()
+                .map(|item| {
+                    next += 1;
+                    (next - 1, item)
+                })
+                .collect();
+            (category.subject, items)
+        })
+        .collect();
+
     rsx! {
         div { class: "info-projects",
-            for cat in info_core::projects() {
-                div { key: "{cat.subject}", class: "cat",
-                    div { class: "cat-subject", "{cat.subject}" }
-                    for item in cat.items {
-                        div { key: "{item.heading}", class: "proj",
-                            a {
-                                class: "proj-link",
-                                href: "#",
-                                onclick: {
-                                    let workspace = workspace.clone();
-                                    let link = item.link;
-                                    move |event: Event<MouseData>| {
-                                        event.prevent_default();
-                                        open_project_resources(
-                                            &workspace,
-                                            resources_for_project(link),
-                                        );
+            if let Some(css) = focus {
+                style { "{css}" }
+            }
+            div { class: "proj-split",
+                div { class: "proj-list", id: "projects-list",
+                    for (subject, items) in groups {
+                        div { key: "{subject}", class: "cat",
+                            div { class: "cat-subject", "{subject}" }
+                            for (index, item) in items {
+                                div {
+                                    key: "{item.heading}",
+                                    class: if active() == Some(index) { "proj on" } else { "proj" },
+                                    "data-project": "{index}",
+                                    a {
+                                        class: "proj-link",
+                                        href: "#",
+                                        onclick: move |event: Event<MouseData>| {
+                                            event.prevent_default();
+                                            on_open.call(item.link);
+                                        },
+                                        "{item.heading}"
                                     }
-                                },
-                                "{item.heading}"
-                            }
-                            div { class: "proj-text", "{item.text}" }
-                            if item.link == "/src/panel-kit" {
-                                {demo_actions(workspace, "proj-links")}
-                            }
-                            if !item.links.is_empty() {
-                                div { class: "proj-links",
-                                    for l in item.links {
-                                        a {
-                                            key: "{l.label}",
-                                            class: "ext",
-                                            href: "{l.url}",
-                                            target: "_blank",
-                                            "↳ {l.label}"
+                                    div { class: "proj-text", "{item.text}" }
+                                    if item.link == "/src/panel-kit" {
+                                        {demo_actions(on_reveal, "proj-links")}
+                                    }
+                                    if !item.links.is_empty() {
+                                        div { class: "proj-links",
+                                            for l in item.links {
+                                                a {
+                                                    key: "{l.label}",
+                                                    class: "ext",
+                                                    href: "{l.url}",
+                                                    target: "_blank",
+                                                    "↳ {l.label}"
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+                div { class: "proj-rail-col", id: "projects-rail-col",
+                    TraceRail {
+                        view,
+                        on_select: move |id: String| {
+                            let Some(index) = project_index(&id) else {
+                                return;
+                            };
+                            if let Some((_, project)) = info_core::project_at(index) {
+                                on_open.call(project.link);
+                            }
+                            active.set(Some(index));
+                            document::eval(&format!(
+                                "document.getElementById('projects-list')\
+                                 ?.dispatchEvent(new CustomEvent('project-focus', {{ detail: {index} }}))"
+                            ));
+                        },
                     }
                 }
             }
@@ -634,7 +890,231 @@ fn projects_panel(workspace: &workspace::state::PanelWorkspace<Panel>) -> Elemen
 // Info Panel
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Trace item of the experience rail: the career every company branches from.
+const CAREER_ITEM: &str = "career";
+
+/// Experience as one vertical trace: each company a branch off the career,
+/// merged back at its end year unless it runs to the present. A role's start
+/// sits on its company's branch; a role with highlights forks its own
+/// sub-branch there, carries the highlights, and merges back into the
+/// company when the role ends.
+///
+/// The data is year-granular, so instants are January 1 of the year plus an
+/// hour that orders one year's rows: starts of stints that also end that year
+/// first, then ends, then the remaining starts. A one-year stint thus closes
+/// before its successor opens. A role's highlights are spread evenly, in
+/// order, between its start and its end (January 1 of the end year, or now
+/// for a role that runs to the present).
+fn experience_rail() -> TraceData {
+    fn year(text: &str) -> Option<i64> {
+        text.parse().ok()
+    }
+    let at = |year: i64, phase: u32| time::from_utc(year, 1, 1, phase, 0, 0);
+    let mut events = Vec::new();
+    let mut tree = SessionTree {
+        agent: Some(CAREER_ITEM.to_owned()),
+        ..SessionTree::default()
+    };
+    for (index, experience) in info_core::experiences().iter().enumerate() {
+        let Some(first) = experience.roles.iter().filter_map(|role| year(role.start)).min() else {
+            continue;
+        };
+        // Any role running to the present keeps the branch open.
+        let end = experience
+            .roles
+            .iter()
+            .map(|role| year(role.end))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|ends| ends.into_iter().max());
+        let start_phase = |y: i64| if end == Some(y) { 0 } else { 2 };
+        let event = |id: String, when: Micros, kind: EventKind, agent: &str, summary: &str| {
+            TraceEvent::new(id, when, kind)
+                .agent(agent)
+                .item(CAREER_ITEM)
+                .summary(summary)
+        };
+        let company = format!("company:{index}");
+        let from = at(first, start_phase(first));
+        let mut to = from;
+        let now = (js_sys::Date::now() * 1000.0) as Micros;
+        for (n, role) in experience.roles.iter().enumerate() {
+            let Some(y) = year(role.start) else {
+                continue;
+            };
+            let when = at(y, start_phase(y));
+            to = to.max(when);
+            events.push(event(
+                format!("e{index}:{n}"),
+                when,
+                EventKind::ItemClaimed,
+                experience.company,
+                role.description,
+            ));
+            if role.highlights.is_empty() {
+                continue;
+            }
+            let until = match year(role.end) {
+                Some(e) if e == y => at(e, 1),
+                Some(e) => at(e, 0),
+                None => now,
+            };
+            let agent = format!("{} / {}", experience.company, role.description);
+            let slots = role.highlights.len() as i64 + 1;
+            let mut last = when;
+            for (k, highlight) in role.highlights.iter().enumerate() {
+                last = when + (until - when) * (k as i64 + 1) / slots;
+                events.push(event(format!("e{index}:{n}.{k}"), last, EventKind::Note, &agent, highlight.text));
+            }
+            push_branch(
+                &mut tree,
+                CAREER_ITEM,
+                Branch {
+                    id: format!("role:{index}:{n}"),
+                    label: role.description,
+                    agent,
+                    parent: Some(company.clone()),
+                    from: when,
+                    to: last,
+                    merge: year(role.end).map(|_| until),
+                },
+            );
+        }
+        let merge = end.map(|end| {
+            to = at(end, 1);
+            events.push(event(format!("e{index}:end"), to, EventKind::Commit, experience.company, "ended"));
+            to
+        });
+        push_branch(
+            &mut tree,
+            CAREER_ITEM,
+            Branch {
+                id: company,
+                label: experience.company,
+                agent: experience.company.to_owned(),
+                parent: None,
+                from,
+                to,
+                merge,
+            },
+        );
+    }
+    TraceData {
+        events,
+        item: ItemRef {
+            id: CAREER_ITEM.to_owned(),
+            status: Some("in_progress".to_owned()),
+        },
+        tree,
+    }
+}
+
+/// One lane of a [`SessionTree`] with its fork, and its merge when `merge` is
+/// set.
+struct Branch {
+    id: String,
+    label: &'static str,
+    agent: String,
+    parent: Option<String>,
+    from: Micros,
+    to: Micros,
+    merge: Option<Micros>,
+}
+
+fn push_branch(tree: &mut SessionTree, item: &str, branch: Branch) {
+    let item_id = item.to_owned();
+    tree.edges.push(Edge {
+        kind: EdgeKind::Fork,
+        lane: branch.id.clone(),
+        item_id: item_id.clone(),
+        at: branch.from,
+    });
+    if let Some(at) = branch.merge {
+        tree.edges.push(Edge {
+            kind: EdgeKind::Merge,
+            lane: branch.id.clone(),
+            item_id: item_id.clone(),
+            at,
+        });
+    }
+    tree.lanes.push(Lane {
+        id: branch.id,
+        item_id,
+        kind: LaneKind::Branch,
+        label: branch.label.to_owned(),
+        from: branch.from,
+        to: branch.to,
+        chosen: None,
+        parent: branch.parent,
+        agent: Some(branch.agent),
+    });
+}
+
+/// The experience rail: stamped by year, one column per company, every row
+/// naming its company, and a `↗` on highlights with a public link.
+fn experience_view() -> RailView {
+    let mut view = rail_view(
+        &experience_rail(),
+        &RailOptions {
+            title: "experience".to_owned(),
+            heading: false,
+            dom_id: "experience-rail".to_owned(),
+            on_select: true,
+            separators: true,
+            stamp: Some(Stamp::Year),
+            columns: LaneColumns::PerBranch,
+            ..RailOptions::default()
+        },
+    );
+    if let Some(canvas) = view.canvas.as_mut() {
+        for row in &mut canvas.rows {
+            let company = row
+                .row_id
+                .strip_prefix('e')
+                .and_then(|rest| rest.split_once(':'))
+                .and_then(|(index, _)| index.parse::<usize>().ok())
+                .and_then(|index| info_core::experiences().get(index))
+                .map_or("", |experience| experience.company);
+            row.title = format!("{} · {company} · {}", row.stamp, row.label);
+            row.chip = Some(chip_text(company));
+            if highlight_link(&row.row_id).is_some() {
+                row.label.push_str(" ↗");
+            }
+        }
+    }
+    view
+}
+
+/// Public link of the highlight a row id (`e<company>:<role>.<highlight>`)
+/// names, if it has one.
+fn highlight_link(row_id: &str) -> Option<&'static str> {
+    let (company, rest) = row_id.strip_prefix('e')?.split_once(':')?;
+    let (role, highlight) = rest.split_once('.')?;
+    info_core::experiences()
+        .get(company.parse::<usize>().ok()?)?
+        .roles
+        .get(role.parse::<usize>().ok()?)?
+        .highlights
+        .get(highlight.parse::<usize>().ok()?)?
+        .link
+}
+
 fn info_body() -> Element {
+    let view = experience_view();
+    // Linked highlights read as links; every other row stays inert.
+    let linked_css: String = view
+        .canvas
+        .iter()
+        .flat_map(|canvas| canvas.rows.iter())
+        .filter(|row| highlight_link(&row.row_id).is_some())
+        .map(|row| {
+            let hit = format!("li[id=\"{}\"] button.pk-tr-rail-hit", row.dom_id);
+            format!(
+                "{hit} {{ cursor: pointer; }}\n\
+                 {hit}:hover {{ background: var(--color-surface); }}\n\
+                 {hit} .pk-tr-rail-label {{ text-decoration: underline dotted; text-underline-offset: 3px; }}\n"
+            )
+        })
+        .collect();
     rsx! {
         div { class: "info-panel",
             h1 { class: "name", "Olive Casazza" }
@@ -653,21 +1133,16 @@ fn info_body() -> Element {
 
             section { class: "experience",
                 h2 { class: "section-title", "Experience" }
-                ul { class: "info-exp",
-                    for e in info_core::experiences() {
-                        li { key: "{e.company}", class: "exp",
-                            div { class: "exp-co", "{e.company}" }
-                            for r in e.roles {
-                                div { key: "{r.description}", class: "exp-role",
-                                    span { class: "exp-date", "{r.start}" }
-                                    " - "
-                                    span { class: "exp-date", "{r.end}" }
-                                    ": "
-                                    span { "{r.description}" }
-                                }
+                style { "{linked_css}" }
+                TraceRail {
+                    view,
+                    on_select: move |id: String| {
+                        if let Some(url) = highlight_link(&id) {
+                            if let Some(window) = web_sys::window() {
+                                let _ = window.open_with_url_and_target(url, "_blank");
                             }
                         }
-                    }
+                    },
                 }
             }
         }
@@ -2161,7 +2636,7 @@ panel-kit = { git = "https://github.com/ocasazza/panel-kit" }"#;
                 p { "Both frontends run this one core: the browser workspace that hosts "
                     "this site, and the terminal workspace compiled to WebAssembly so it "
                     "can run in the page." }
-                {demo_actions(workspace, "proj-links")}
+                {demo_actions(panel_revealer(workspace), "proj-links")}
             }
             section { class: "article-section",
                 h2 { "install" }
@@ -2691,12 +3166,47 @@ const APP_CSS: &str = r#"
 .link { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
 .link:hover { color: var(--color-warning); }
 
-.info-projects, .info-exp { font-size: 13px; line-height: 1.5; padding: 4px 2px; }
+/* Projects: the grouped list beside its timeline rail, scrolled together.
+   Each column scrolls on its own, so the panel body only frames them. */
+.panel-projects .panel-body { display: flex; overflow: hidden; }
+.info-projects {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.proj-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  height: 100%;
+}
+.proj-list { min-height: 0; overflow-y: auto; padding: 4px 8px 4px 2px; }
+.proj-rail-col {
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--color-divider);
+}
+.proj-rail-col .pk-tr-rail-row { transition: opacity 160ms ease; }
+/* Rows select rather than expand: no carets. */
+.proj-rail-col .pk-tr-rail-caret { display: none; }
+/* Too narrow for two columns: the list alone. */
+@container (max-width: 560px) {
+  .proj-split { grid-template-columns: minmax(0, 1fr); }
+  .proj-rail-col { display: none; }
+}
 
 /* Projects list */
 .cat { margin-bottom: 14px; }
 .cat-subject { color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.1em; font-size: 10px; margin-bottom: 6px; }
-.proj { margin-bottom: 10px; }
+.proj {
+  margin-bottom: 10px;
+  padding-left: 8px;
+  border-left: 2px solid transparent;
+  transition: border-color 160ms ease;
+}
+.proj.on { border-left-color: var(--color-primary); }
 .proj-link { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .proj-link:hover { color: var(--color-warning); }
 .proj-text { color: var(--color-text); margin-top: 2px; }
@@ -2704,12 +3214,12 @@ const APP_CSS: &str = r#"
 .ext { color: var(--color-text-muted); font-size: 11px; text-decoration: none; }
 .ext:hover { color: var(--color-primary); }
 
-/* Experience */
-.info-exp { list-style: none; margin: 0; padding: 4px 2px; }
-.exp { margin-bottom: 12px; }
-.exp-co { color: var(--color-primary); font-weight: 600; }
-.exp-role { margin-top: 2px; }
-.exp-date { color: var(--color-text-muted); }
+/* Experience: one branch per company. Rows are buttons only so linked
+   highlights can open; the rest stay inert. */
+.info-panel .pk-tr-rail { padding: 0; }
+.info-panel .pk-tr-rail-caret { display: none; }
+.info-panel button.pk-tr-rail-hit { cursor: default; }
+.info-panel button.pk-tr-rail-hit:hover { background: transparent; }
 
 /* Featured panel content */
 .featured-iframe {
