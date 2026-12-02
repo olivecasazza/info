@@ -1049,8 +1049,9 @@ fn push_branch(tree: &mut SessionTree, item: &str, branch: Branch) {
     });
 }
 
-/// The experience rail: stamped by year, one column per company, every row
-/// naming its company, and a `↗` on highlights with a public link.
+/// The experience rail: stamped by year, consecutive companies in different
+/// columns, every row naming its company, and a `↗` on highlights with a
+/// public link.
 fn experience_view() -> RailView {
     let mut view = rail_view(
         &experience_rail(),
@@ -1061,7 +1062,7 @@ fn experience_view() -> RailView {
             on_select: true,
             separators: true,
             stamp: Some(Stamp::Year),
-            columns: LaneColumns::PerBranch,
+            columns: LaneColumns::Staggered,
             ..RailOptions::default()
         },
     );
