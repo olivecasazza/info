@@ -1,16 +1,17 @@
 use dioxus::events::{KeyboardEvent, PointerEvent as DioxusPointerEvent, WheelEvent};
 use dioxus::prelude::*;
 use panel_kit::input::{
-    clear_selection, keyboard_event, pointer_event, release_pointer, wheel_event,
+    clear_selection, keyboard_event, pointer_event, release_pointer, tile_drag_pointer_event,
+    wheel_event,
 };
 use panel_kit_core::persist::apply_save_decision;
-use panel_kit_core::reducer::{reduce, HitTarget, ReduceContext, WorkspaceEvent};
+use panel_kit_core::reducer::{reduce, ChangePhase, HitTarget, ReduceContext, WorkspaceEvent};
 use panel_kit_core::{
     Clamp, CommandStep, FocusContext, PanelKind, PointerButton, PointerEventKind, SnapPolicy,
     TileMetrics,
 };
 
-use super::state::{log_layout_error, PanelWorkspace};
+use super::state::{log_layout_error, project_workspace, PanelWorkspace};
 
 pub(crate) fn workspace_event_handler<K: PanelKind>(
     workspace: &PanelWorkspace<K>,
@@ -45,12 +46,23 @@ pub(crate) fn handle_pointer_move<K: PanelKind>(
     workspace: &PanelWorkspace<K>,
     event: &DioxusPointerEvent,
 ) {
-    let kind = if workspace.snapshot.read().drag.is_some() {
-        PointerEventKind::Drag(PointerButton::Primary)
-    } else {
-        PointerEventKind::Moved
+    let workspace_event = {
+        let snapshot = workspace.snapshot.read();
+        if snapshot.tile_drag.is_some_and(|tile| tile.tracks_pointer()) {
+            // A held or lifted tile targets resting slots, not drawn geometry.
+            let mut scratch = workspace.scratch.borrow_mut();
+            let frame = project_workspace(workspace, &snapshot, &mut scratch);
+            tile_drag_pointer_event(&frame, event)
+        } else {
+            let kind = if snapshot.drag.is_some() {
+                PointerEventKind::Drag(PointerButton::Primary)
+            } else {
+                PointerEventKind::Moved
+            };
+            pointer_event(HitTarget::Workspace, event, kind)
+        }
     };
-    reduce_workspace_event(workspace, pointer_event(HitTarget::Workspace, event, kind));
+    reduce_workspace_event(workspace, workspace_event);
 }
 
 pub(crate) fn handle_pointer_up<K: PanelKind>(
@@ -67,6 +79,20 @@ pub(crate) fn handle_pointer_up<K: PanelKind>(
         ),
     );
     if changed {
+        clear_selection();
+    }
+}
+
+/// A cancelled pointer flies a tile drag home instead of committing it.
+pub(crate) fn handle_pointer_cancel<K: PanelKind>(
+    workspace: &PanelWorkspace<K>,
+    event: &DioxusPointerEvent,
+) {
+    release_pointer(event);
+    if reduce_workspace_event(
+        workspace,
+        pointer_event(HitTarget::Workspace, event, PointerEventKind::Cancel),
+    ) {
         clear_selection();
     }
 }
@@ -102,7 +128,8 @@ pub(crate) fn reduce_workspace_event<K: PanelKind>(
     {
         log_layout_error("save layout", workspace.storage_key, &error);
     }
-    if changed {
+    // Gesture-only frames (lift, retarget, landing) move no panel's slot.
+    if changed && reduction.phase != Some(ChangePhase::Transient) {
         if let Some(window) = web_sys::window() {
             let _ = window.dispatch_event(&web_sys::Event::new("resize").unwrap());
         }

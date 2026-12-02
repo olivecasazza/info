@@ -285,6 +285,7 @@ fn App() -> Element {
         TileFillOrder::ColumnMajor,
     );
     workspace::state::mount_viewport_observer(&workspace);
+    workspace::state::drive_tile_drag(&workspace);
 
     use_hook({
         let workspace = workspace.clone();
@@ -332,7 +333,9 @@ fn App() -> Element {
                     state: p.state,
                     focused: snapshot.focused == Some(p.kind),
                     pointer_dragging: snapshot.drag.map(|d| d.idx) == Some(idx),
-                    tile_dragging: snapshot.tile_drag == Some(p.kind),
+                    slot: region,
+                    tile_role: panel_kit_core::tile_drag::TileRole::Resting,
+                    lift: 0.0,
                     chrome: panel_kit_core::frame::PanelChromeProjection {
                         outer: region,
                         body: region,
@@ -368,7 +371,7 @@ fn App() -> Element {
                 workspace::events::handle_pointer_up(&pointer_up_workspace, &event)
             },
             onpointercancel: move |event: PointerEvent| {
-                workspace::events::handle_pointer_up(&pointer_cancel_workspace, &event)
+                workspace::events::handle_pointer_cancel(&pointer_cancel_workspace, &event)
             },
             onkeydown: move |event: KeyboardEvent| {
                 workspace::events::handle_key(&key_workspace, &event)
@@ -2238,6 +2241,7 @@ fn panel_kit_web_demo() -> Element {
         TileFillOrder::RowMajor,
     );
     workspace::state::mount_viewport_observer(&workspace);
+    workspace::state::drive_tile_drag(&workspace);
     let tip = use_signal(|| Option::<(f64, f64)>::None);
     let emit = workspace::events::workspace_event_handler(&workspace);
 
@@ -2281,7 +2285,7 @@ fn panel_kit_web_demo() -> Element {
                     workspace::events::handle_pointer_up(&pointer_up_workspace, &event)
                 },
                 onpointercancel: move |event: PointerEvent| {
-                    workspace::events::handle_pointer_up(&pointer_cancel_workspace, &event)
+                    workspace::events::handle_pointer_cancel(&pointer_cancel_workspace, &event)
                 },
                 onkeydown: move |event: KeyboardEvent| {
                     event.stop_propagation();
@@ -2383,7 +2387,7 @@ fn demo_panel_body(
                 None => "none".to_string(),
             };
             let tile_drag_txt = match snapshot.tile_drag {
-                Some(key) => format!("reordering “{}”", key.title()),
+                Some(drag) => format!("reordering “{}”", drag.key.title()),
                 None => "none".to_string(),
             };
             let rows = snapshot
