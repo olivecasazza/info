@@ -392,6 +392,12 @@ fn info_lines(theme: &ResolvedTuiTheme) -> Vec<Line<'static>> {
                 Span::raw(": "),
                 Span::styled(role.description, Style::default().fg(theme.text)),
             ]));
+            output.extend(role.highlights.iter().map(|highlight| {
+                Line::from(vec![
+                    Span::raw("  · "),
+                    Span::styled(highlight.text, Style::default().fg(theme.text_muted)),
+                ])
+            }));
         }
         output.push(Line::from(""));
     }
