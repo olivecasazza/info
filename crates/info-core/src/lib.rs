@@ -354,12 +354,12 @@ static EXPERIENCES: &[Experience] = &[
             end: "present",
             description: "Systems Engineer",
             highlights: &[
-                note("macOS device and build-machine management"),
-                note("on-prem inference"),
-                note("IdP integrations"),
-                note("GCP infrastructure"),
-                note("Okta administration"),
-                note("Ansible automation"),
+                note("macOS build-machine cluster management"),
+                note("IdP; Okta, OIDC, OAuth 2.0/3LO"),
+                note("GCP Infrastructure (assorted)"),
+                note("Internal System Migrations (MDM, ITSM)"),
+                note("PXE / Ansible Workstation Management"),
+                note("heterogeneous inference deployments on consumer hardware (k8s, llmd, envoy, mlx)"),
             ],
         }],
     },
@@ -377,13 +377,11 @@ static EXPERIENCES: &[Experience] = &[
                 note("health trends: GPU faults, node availability, job failures"),
                 note("Excel and Splunk reporting"),
                 linked("a Plotly plugin for Splunk", "https://plotly.com/"),
-                linked(
-                    "H200 errors, all accounted for: regex, DBSCAN, brute force",
-                    "https://en.wikipedia.org/wiki/DBSCAN",
+                note(
+                    "classification of H200 cluster errors, with regex, all of them."
                 ),
-                linked(
-                    "drafted reports alongside the T5Ts",
-                    "https://fortune.com/2024/12/13/jensen-huang-email-nvidia-management-leadership-top-5-things-t5t",
+                note(
+                    "drafted weekly reports on HPC cluster(s) health",
                 ),
             ],
         }],
@@ -398,6 +396,7 @@ static EXPERIENCES: &[Experience] = &[
                 highlights: &[
                     note("Kubernetes operator for physical test devices"),
                     note("on-demand secure remote connections to devices"),
+                    note("region agnostic aws s3 query layer with caching and zip streams"),
                 ],
             },
             Role {
@@ -405,8 +404,9 @@ static EXPERIENCES: &[Experience] = &[
                 end: "2021",
                 description: "Programmer Analyst",
                 highlights: &[
-                    note("visualized search engine results"),
-                    note("optimized search result quality"),
+                    note("search apm logging and tracing"),
+                    note("elasticsearch data engineering and visualizations"),
+                    note("observability and optimization for solrcloud search"),
                 ],
             },
         ],
@@ -426,7 +426,10 @@ static EXPERIENCES: &[Experience] = &[
             start: "2018",
             end: "2019",
             description: "Full Stack Software Engineer",
-            highlights: &[],
+            highlights: &[
+                note("a cloud systems engineering platform"),
+                note("reduce the time and cost required to design and engineer new satellites"),
+            ],
         }],
     },
     Experience {
@@ -435,7 +438,10 @@ static EXPERIENCES: &[Experience] = &[
             start: "2015",
             end: "2018",
             description: "Systems and Avionics Engineer",
-            highlights: &[],
+            highlights: &[
+                note("rocketdyne LR-101 hotfire"),
+                note("RUD on GAH (if you know you know)"),
+            ],
         }],
     },
 ];
