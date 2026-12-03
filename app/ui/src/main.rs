@@ -2460,6 +2460,68 @@ task.run("node[01-16]")"#;
                 }
             }
             section { class: "article-section",
+                h2 { "recording - distributed nix build on a wasm fleet" }
+                figure { class: "project-figure",
+                    img {
+                        src: "/projects-media/fanout-wasm-build.gif",
+                        alt: "Terminal recording: a 15-derivation Nix merge sort built across 8 wasm microVMs, first by Nix's own remote builders, then by peer-to-peer scatter-gather.",
+                        loading: "lazy",
+                    }
+                    figcaption { "nix run .#fanout-wasm-build -- --count 8, recorded live on a 24-core workstation. Hub: the host's Nix dispatches each build and receives each output. Scatter: guests pull intermediates from each other and the host gathers only the root. Every timestamp is the run's own." }
+                }
+            }
+            section { class: "article-section",
+                h2 { "build notes - fanout-wasm" }
+                p {
+                    "A test fleet with no virtualization: N aarch64 Linux guests, each an "
+                    a { class: "link", href: "https://github.com/pithings/unkernel", target: "_blank", "unkernel" }
+                    " instance (Linux compiled to WebAssembly, aarch64 user space under an emulator) inside one Node process, sharded across worker threads. Every guest has sshd, a Nix store on its own ext4 disk, and real TCP in both directions. Lives in "
+                    a { class: "link", href: "https://github.com/olivecasazza/consortium-tests/pull/25", target: "_blank", "consortium-tests#25" }
+                    "."
+                }
+                ul {
+                    li { "Inbound TCP without forking unkernel: its NetStack is public API, so the harness registers a flow in the stack's connection table and sends the first SYN itself. The guest's kernel tracks it as a normal ESTABLISHED socket. Guest-to-guest connections are two such flows bridged in-process, or over a MessagePort when the guests are on different workers." }
+                    li { "Bring-up on hp02 (40 threads), 64 guests: 1.28 s to sshd-ready, against 2.93 s for fanout64's KVM microVMs on the same host." }
+                    li { "Shipping one store path to all 64 with fanout64's own per-hop nix copy: 28.7 s, against fanout64's 4.33 s. Every hop starts ssh and nix-daemon in emulated user space." }
+                }
+                p {
+                    "The build demo runs consortium's "
+                    a { class: "link", href: "https://github.com/olivecasazza/consortium/blob/master/doc/scatter-gather-build.md", target: "_blank", "scatter-gather build spec" }
+                    " (P0) against Nix's own remote builders, on the same guests and the same graph."
+                }
+                ul {
+                    li { "Graph: a merge sort. L leaf derivations each sort 2000 numbers, and a binary tree of merges combines them: 2L-1 derivations, log2(L)+1 levels deep. The builder is the guest's busybox /bin/sh with the Nix sandbox off. Each output records which guest built every derivation under it." }
+                    li { "Hub: nix-store --realise with every guest listed in builders and max-jobs = 0. Every input goes out from the host and every output comes back." }
+                    li { "Scatter: leaf i goes on guest i, and each merge goes on the guest that built its left child. The host sends each guest only its own subtree's .drv files. Each guest fetches its missing child output from the peer that built it (nix copy --from ssh-ng://peer), and the host collects only the root." }
+                    li { "Every run checks four things: the root's bytes match the answer the host computes itself, every derivation was built exactly once, scatter built each one where its plan said, and both modes produce the same sha256." }
+                }
+                div { class: "table-wrap",
+                    table { class: "bird-table",
+                        thead {
+                            tr { th { "guests" } th { "hub makespan" } th { "scatter makespan" } th { "hub: guests used" } th { "outputs that land on the host (hub / scatter)" } }
+                        }
+                        tbody {
+                            tr { td { "16" } td { "69.9 s" } td { "47.1 s" } td { "4" } td { "31 / 1" } }
+                            tr { td { "32" } td { "138.4 s" } td { "88.6 s" } td { "4" } td { "63 / 1" } }
+                            tr { td { "64" } td { "283.0 s" } td { "185.8 s" } td { "6" } td { "127 / 1" } }
+                        }
+                    }
+                }
+                p { class: "muted", "hp02, 3 runs per size, median." }
+                ul {
+                    li {
+                        "Nix starts remote builds one at a time. "
+                        a { class: "link", href: "https://github.com/NixOS/nix/blob/master/src/libstore/build/derivation-building-goal.cc", target: "_blank", "tryBuildHook" }
+                        " blocks the requester until the build hook replies, and the "
+                        a { class: "link", href: "https://github.com/NixOS/nix/blob/master/src/nix/build-remote/build-remote.cc", target: "_blank", "hook" }
+                        " finishes its SSH connect() before it sends # accept. Here one dispatch takes 1.59 s, so hub mode keeps only 4 to 6 guests busy, however many builders are listed. At 64 guests, hub spends 102.7 s on the leaf level alone: 64 dispatches × 1.59 s."
+                    }
+                    li { "The critical path bounds both modes. The top merges handle the most data, each on a single emulated core. In one 64-guest run, scatter's top 7 of 127 derivations took 87 of its 186 s, and the root merge alone took 43 s." }
+                    li { "Busybox sort accepts -m but has no merge mode, so it re-sorts everything: 24.2 s against 5.8 s for a two-way merge in awk, on 128k lines in one guest. The merges now run in awk." }
+                }
+                pre { class: "code-block", code { "nix run github:olivecasazza/consortium-tests/feat/fanout-wasm-unkernel#fanout-wasm-build -- --count 16" } }
+            }
+            section { class: "article-section",
                 h2 { "scope" }
                 p { "Replaces clush, clubak, cluset/nodeset plus the Python library, and adds cast for NixOS fleet deployment. Adapter crates resolve node sets from Slurm, Ray, Ansible, SkyPilot, or Nix flakes while the dispatcher stays scheduler-agnostic." }
             }
