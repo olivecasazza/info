@@ -23,7 +23,7 @@ use panel_kit_core::widgets::trace::{
     query::GraphState,
     rails::{chip_text, vertical_for, vertical_with, LaneColumns, RailOptions, RailView, Stamp},
     sample, time, Edge, EdgeKind, Event as TraceEvent, EventKind, ItemRef, Lane, LaneKind, Micros,
-    SessionTree, Source,
+    SessionTree, Source, Tone,
 };
 use panel_kit_core::{Mode, SurfaceClass};
 use serde::{Deserialize, Serialize};
@@ -1051,9 +1051,13 @@ fn push_branch(tree: &mut SessionTree, item: &str, branch: Branch) {
     });
 }
 
+/// Company colours, in company order: the site palette's teal, yellow, red.
+const COMPANY_TONES: [Tone; 3] = [Tone::Blue, Tone::Yellow, Tone::Red];
+
 /// The experience rail: stamped by year, consecutive companies in different
-/// columns, every row naming its company, a `↗` on highlights with a public
-/// link, and `▸ N` / `▾` on roles whose highlights fold.
+/// columns, every row naming its company in that company's colour, a `↗` on
+/// highlights with a public link, and a caret on roles whose highlights fold,
+/// their dot numbering the highlights while folded.
 fn experience_view(open: &HashSet<(usize, usize)>) -> RailView {
     let mut view = rail_view(
         &experience_rail(open),
@@ -1074,20 +1078,29 @@ fn experience_view(open: &HashSet<(usize, usize)>) -> RailView {
                 .row_id
                 .strip_prefix('e')
                 .and_then(|rest| rest.split_once(':'))
-                .and_then(|(index, _)| index.parse::<usize>().ok())
+                .and_then(|(index, _)| index.parse::<usize>().ok());
+            let name = company
                 .and_then(|index| info_core::experiences().get(index))
                 .map_or("", |experience| experience.company);
-            row.title = format!("{} · {company} · {}", row.stamp, row.label);
-            row.chip = Some(chip_text(company));
+            let tone = COMPANY_TONES[company.unwrap_or(0) % COMPANY_TONES.len()];
+            row.chip = Some(chip_text(name));
+            row.chip_tone = Some(tone);
+            if row.tone != Tone::Hollow {
+                row.tone = tone;
+            }
             if highlight_link(&row.row_id).is_some() {
                 row.label.push_str(" ↗");
             }
-            if let Some(key) = foldable_role(&row.row_id) {
-                if open.contains(&key) {
-                    row.label.push_str(" ▾");
-                } else {
-                    let count = info_core::experiences()[key.0].roles[key.1].highlights.len();
-                    row.label.push_str(&format!(" ▸ {count}"));
+            row.title = format!("{} · {name} · {}", row.stamp, row.label);
+            row.caret = None;
+            if let Some((company, role)) = foldable_role(&row.row_id) {
+                let folded = !open.contains(&(company, role));
+                row.caret = Some(!folded);
+                if folded {
+                    let hidden = info_core::experiences()[company].roles[role]
+                        .highlights
+                        .len();
+                    row.count = hidden as u32;
                 }
             }
         }
@@ -1154,31 +1167,7 @@ fn info_body() -> Element {
 fn ExperienceTimeline() -> Element {
     let mut open = use_signal(HashSet::<(usize, usize)>::new);
     let view = experience_view(&open.read());
-    // Role rows and linked highlights read as clickable; other rows stay inert.
-    let clickable_css: String = view
-        .canvas
-        .iter()
-        .flat_map(|canvas| canvas.rows.iter())
-        .filter_map(|row| {
-            let linked = highlight_link(&row.row_id).is_some();
-            let foldable = foldable_role(&row.row_id).is_some();
-            (linked || foldable).then(|| {
-                let hit = format!("li[id=\"{}\"] button.pk-tr-rail-hit", row.dom_id);
-                let underline = if linked {
-                    format!("{hit} .pk-tr-rail-label {{ text-decoration: underline dotted; text-underline-offset: 3px; }}\n")
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{hit} {{ cursor: pointer; }}\n\
-                     {hit}:hover {{ background: var(--color-surface); }}\n\
-                     {underline}"
-                )
-            })
-        })
-        .collect();
     rsx! {
-        style { "{clickable_css}" }
         TraceRail {
             view,
             on_select: move |id: String| {
@@ -3212,7 +3201,39 @@ const APP_CSS: &str = r#"
 .info-panel .contact { margin-bottom: 8px; }
 .info-panel .contact div { margin: 2px 0; }
 .link { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
-.link:hover { color: var(--color-warning); }
+
+/* Links shimmer under the pointer: `rainbow-text-animated` on hover. The
+   underline keeps its colour while the text is clipped to the gradient. */
+.rainbow-text-animated,
+.link:hover,
+.proj-link:hover,
+.ext:hover,
+.info-panel button.pk-tr-rail-hit[title$="↗"]:hover .pk-tr-rail-label {
+  background: linear-gradient(to right, #6666ff, #0099ff, #00ff00, #ff3399, #6666ff);
+  background-size: 400% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: rainbow_animation 6s ease-in-out infinite;
+}
+.link:hover,
+.proj-link:hover,
+.info-panel button.pk-tr-rail-hit[title$="↗"]:hover .pk-tr-rail-label {
+  text-decoration-color: var(--color-primary);
+}
+@keyframes rainbow_animation {
+  0%, 100% { background-position: 0 0; }
+  50% { background-position: 100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rainbow-text-animated,
+  .link:hover,
+  .proj-link:hover,
+  .ext:hover,
+  .info-panel button.pk-tr-rail-hit[title$="↗"]:hover .pk-tr-rail-label {
+    animation: none;
+  }
+}
 
 /* Projects: the grouped list beside its timeline rail, scrolled together.
    Each column scrolls on its own, so the panel body only frames them. */
@@ -3256,18 +3277,25 @@ const APP_CSS: &str = r#"
 }
 .proj.on { border-left-color: var(--color-primary); }
 .proj-link { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.proj-link:hover { color: var(--color-warning); }
 .proj-text { color: var(--color-text); margin-top: 2px; }
 .proj-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
 .ext { color: var(--color-text-muted); font-size: 11px; text-decoration: none; }
-.ext:hover { color: var(--color-primary); }
 
-/* Experience: one branch per company. Rows are buttons only so linked
-   highlights can open; the rest stay inert. */
+/* Experience: one branch per company. Rows are buttons only so roles can
+   fold and linked highlights can open: those two read as clickable (a role
+   carries `aria-expanded`, a linked highlight's title ends in `↗`); the rest
+   stay inert. */
 .info-panel .pk-tr-rail { padding: 0; }
-.info-panel .pk-tr-rail-caret { display: none; }
 .info-panel button.pk-tr-rail-hit { cursor: default; }
 .info-panel button.pk-tr-rail-hit:hover { background: transparent; }
+.info-panel button.pk-tr-rail-hit[aria-expanded],
+.info-panel button.pk-tr-rail-hit[title$="↗"] { cursor: pointer; }
+.info-panel button.pk-tr-rail-hit[aria-expanded]:hover,
+.info-panel button.pk-tr-rail-hit[title$="↗"]:hover { background: var(--color-surface); }
+.info-panel button.pk-tr-rail-hit[title$="↗"] .pk-tr-rail-label {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
 
 /* Featured panel content */
 .featured-iframe {
