@@ -375,7 +375,7 @@ static EXPERIENCES: &[Experience] = &[
                     "https://blogs.nvidia.com/blog/eos/",
                 ),
                 note("health trends: GPU faults, node availability, job failures"),
-                note("Excel and Splunk, fluently"),
+                note("Excel and Splunk reporting"),
                 linked("a Plotly plugin for Splunk", "https://plotly.com/"),
                 linked(
                     "H200 errors, all accounted for: regex, DBSCAN, brute force",
