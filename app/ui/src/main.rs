@@ -8,6 +8,7 @@
 //! - **Projects** — the site's history as a trace rail, each project a branch.
 //! - **Featured** — workspace context; demos/pages open as separate panels.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -904,8 +905,9 @@ const CAREER_ITEM: &str = "career";
 /// first, then ends, then the remaining starts. A one-year stint thus closes
 /// before its successor opens. A role's highlights are spread evenly, in
 /// order, between its start and its end (January 1 of the end year, or now
-/// for a role that runs to the present).
-fn experience_rail() -> TraceData {
+/// for a role that runs to the present). Only roles in `open`, as
+/// `(company, role)` indexes, show their highlights.
+fn experience_rail(open: &HashSet<(usize, usize)>) -> TraceData {
     fn year(text: &str) -> Option<i64> {
         text.parse().ok()
     }
@@ -950,7 +952,7 @@ fn experience_rail() -> TraceData {
                 experience.company,
                 role.description,
             ));
-            if role.highlights.is_empty() {
+            if role.highlights.is_empty() || !open.contains(&(index, n)) {
                 continue;
             }
             let until = match year(role.end) {
@@ -1049,11 +1051,12 @@ fn push_branch(tree: &mut SessionTree, item: &str, branch: Branch) {
     });
 }
 
-/// The experience rail: stamped by year, one column per company, every row
-/// naming its company, and a `↗` on highlights with a public link.
-fn experience_view() -> RailView {
+/// The experience rail: stamped by year, consecutive companies in different
+/// columns, every row naming its company, a `↗` on highlights with a public
+/// link, and `▸ N` / `▾` on roles whose highlights fold.
+fn experience_view(open: &HashSet<(usize, usize)>) -> RailView {
     let mut view = rail_view(
-        &experience_rail(),
+        &experience_rail(open),
         &RailOptions {
             title: "experience".to_owned(),
             heading: false,
@@ -1061,7 +1064,7 @@ fn experience_view() -> RailView {
             on_select: true,
             separators: true,
             stamp: Some(Stamp::Year),
-            columns: LaneColumns::PerBranch,
+            columns: LaneColumns::Staggered,
             ..RailOptions::default()
         },
     );
@@ -1079,9 +1082,31 @@ fn experience_view() -> RailView {
             if highlight_link(&row.row_id).is_some() {
                 row.label.push_str(" ↗");
             }
+            if let Some(key) = foldable_role(&row.row_id) {
+                if open.contains(&key) {
+                    row.label.push_str(" ▾");
+                } else {
+                    let count = info_core::experiences()[key.0].roles[key.1].highlights.len();
+                    row.label.push_str(&format!(" ▸ {count}"));
+                }
+            }
         }
     }
     view
+}
+
+/// `(company, role)` of a role's start row (`e<company>:<role>`) when that
+/// role has highlights to fold.
+fn foldable_role(row_id: &str) -> Option<(usize, usize)> {
+    let (company, role) = row_id.strip_prefix('e')?.split_once(':')?;
+    let key: (usize, usize) = (company.parse().ok()?, role.parse().ok()?);
+    let has_highlights = !info_core::experiences()
+        .get(key.0)?
+        .roles
+        .get(key.1)?
+        .highlights
+        .is_empty();
+    has_highlights.then_some(key)
 }
 
 /// Public link of the highlight a row id (`e<company>:<role>.<highlight>`)
@@ -1099,22 +1124,6 @@ fn highlight_link(row_id: &str) -> Option<&'static str> {
 }
 
 fn info_body() -> Element {
-    let view = experience_view();
-    // Linked highlights read as links; every other row stays inert.
-    let linked_css: String = view
-        .canvas
-        .iter()
-        .flat_map(|canvas| canvas.rows.iter())
-        .filter(|row| highlight_link(&row.row_id).is_some())
-        .map(|row| {
-            let hit = format!("li[id=\"{}\"] button.pk-tr-rail-hit", row.dom_id);
-            format!(
-                "{hit} {{ cursor: pointer; }}\n\
-                 {hit}:hover {{ background: var(--color-surface); }}\n\
-                 {hit} .pk-tr-rail-label {{ text-decoration: underline dotted; text-underline-offset: 3px; }}\n"
-            )
-        })
-        .collect();
     rsx! {
         div { class: "info-panel",
             h1 { class: "name", "Olive Casazza" }
@@ -1133,18 +1142,57 @@ fn info_body() -> Element {
 
             section { class: "experience",
                 h2 { class: "section-title", "Experience" }
-                style { "{linked_css}" }
-                TraceRail {
-                    view,
-                    on_select: move |id: String| {
-                        if let Some(url) = highlight_link(&id) {
-                            if let Some(window) = web_sys::window() {
-                                let _ = window.open_with_url_and_target(url, "_blank");
-                            }
-                        }
-                    },
-                }
+                ExperienceTimeline {}
             }
+        }
+    }
+}
+
+/// The experience rail with every role folded at first: clicking a role row
+/// opens or folds its highlights; clicking a linked highlight opens its page.
+#[component]
+fn ExperienceTimeline() -> Element {
+    let mut open = use_signal(HashSet::<(usize, usize)>::new);
+    let view = experience_view(&open.read());
+    // Role rows and linked highlights read as clickable; other rows stay inert.
+    let clickable_css: String = view
+        .canvas
+        .iter()
+        .flat_map(|canvas| canvas.rows.iter())
+        .filter_map(|row| {
+            let linked = highlight_link(&row.row_id).is_some();
+            let foldable = foldable_role(&row.row_id).is_some();
+            (linked || foldable).then(|| {
+                let hit = format!("li[id=\"{}\"] button.pk-tr-rail-hit", row.dom_id);
+                let underline = if linked {
+                    format!("{hit} .pk-tr-rail-label {{ text-decoration: underline dotted; text-underline-offset: 3px; }}\n")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{hit} {{ cursor: pointer; }}\n\
+                     {hit}:hover {{ background: var(--color-surface); }}\n\
+                     {underline}"
+                )
+            })
+        })
+        .collect();
+    rsx! {
+        style { "{clickable_css}" }
+        TraceRail {
+            view,
+            on_select: move |id: String| {
+                if let Some(key) = foldable_role(&id) {
+                    let mut open = open.write();
+                    if !open.remove(&key) {
+                        open.insert(key);
+                    }
+                } else if let Some(url) = highlight_link(&id) {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.open_with_url_and_target(url, "_blank");
+                    }
+                }
+            },
         }
     }
 }
