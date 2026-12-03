@@ -68,11 +68,11 @@
     "panel-kit": {
       "flake": false,
       "locked": {
-        "lastModified": 1796194714,
+        "lastModified": 1796263852,
         "narHash": "sha256-lUzPSUfNav60/R4LsHP2CaodoJgCmAk7xJPOVurNIpY=",
         "owner": "ocasazza",
         "repo": "panel-kit",
-        "rev": "99effd9e6aaec1bc75d207a51ba79a10bcad5d24",
+        "rev": "92df0e0c9dd4d749ecf1404782bc9890cf99ced4",
         "type": "github"
       },
       "original": {
