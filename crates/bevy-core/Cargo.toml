@@ -12,7 +12,8 @@ bevy = { version = "0.15", default-features = false, features = [
     "bevy_winit",
     "bevy_core_pipeline",
     "bevy_sprite",
-    "bevy_pbr",
+    # No bevy_pbr: neither demo draws 3D, and through feature unification it
+    # added the whole PBR plugin set (lights, clusters, shadows) to both apps.
     "webgl2",
     "png",
     "x11"  # Linux support

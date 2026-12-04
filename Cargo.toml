@@ -35,3 +35,12 @@ panel-kit-tui = { path = "../panel-kit/crates/panel-kit-tui" }
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# The flock demo is a CPU-bound simulation, so it trades size for speed
+# (opt-level 3 measured ~20% less work per frame than "z"). Build it with
+#   cd crates/flock && wasm-pack build -t web --profile flock-release
+# and copy pkg/ to app/ui/public/wasm/flock/. A [profile] in the crate's own
+# Cargo.toml is ignored inside a workspace, so it has to live here.
+[profile.flock-release]
+inherits = "release"
+opt-level = 3
