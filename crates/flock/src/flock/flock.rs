@@ -4,13 +4,19 @@ use ordered_float::OrderedFloat;
 // use ordered_float::OrderedFloat;
 use wasm_bindgen::{prelude::*, throw_str};
 
-use std::collections::HashMap;
+// hashbrown + ahash: species are looked up once per bird per frame, and the
+// std map's SipHash showed up in profiles for no benefit (ids are not
+// attacker-controlled).
+use bevy::utils::HashMap;
 
 // use crate::utils::log;
 
 use crate::utils::log;
 
-use super::{bird::Bird, bird_config::BirdConfig};
+use super::{
+    bird::{Bird, NEIGHBOR_CAP},
+    bird_config::BirdConfig,
+};
 
 #[wasm_bindgen]
 pub struct Flock {
@@ -77,7 +83,7 @@ impl Flock {
             position,
             velocity,
             acceleration,
-            config_id,
+            config_id: config_id.into(),
         });
         // if oversized remove one from the vector
         if new_birds.len() > self.max_flock_size {
@@ -119,7 +125,7 @@ impl Flock {
         time_step: f32,
         update_flock_geometry: &js_sys::Function,
     ) {
-        let (vertices, colors) = self.step_collect_geometry(width, height, time_step);
+        let (vertices, colors) = self.step_collect_geometry(width, height, time_step, 1.0);
 
         let js_vertices = js_sys::Float32Array::from(vertices.as_slice());
         let js_colors = js_sys::Float32Array::from(colors.as_slice());
@@ -131,9 +137,45 @@ impl Flock {
 }
 
 impl Flock {
-    /// Step the simulation and return triangle corner geometry.
+    /// Advance every bird one step and hand each one's triangle corners and
+    /// species config to `emit`, in flock order.
     ///
-    /// Returns two vectors:
+    /// `frames` is how many 60 Hz frames of motion this step covers (see
+    /// [`Bird::update_bird`]).
+    pub fn step(
+        &mut self,
+        width: f32,
+        height: f32,
+        time_step: f32,
+        frames: f32,
+        mut emit: impl FnMut(&[Vector2<f32>; 3], &BirdConfig),
+    ) {
+        let mut new_flock: Vec<Bird> = Vec::with_capacity(self.birds.len());
+        let mut neighbors = Vec::with_capacity(NEIGHBOR_CAP);
+        let birds = self.birds.items();
+
+        for bird in birds {
+            if let Some(cfg) = self.configs.get(&*bird.config_id) {
+                let mut bird = bird.clone();
+                bird.update_bird(
+                    birds,
+                    cfg,
+                    &width,
+                    &height,
+                    &time_step,
+                    frames,
+                    &mut neighbors,
+                );
+                emit(&bird.get_vertices(cfg), cfg);
+                new_flock.push(bird);
+            }
+        }
+
+        self.birds =
+            kd_tree::KdTree2::build_by_key(new_flock, |bird, k| OrderedFloat(bird.position[k]));
+    }
+
+    /// [`Flock::step`], collected as flat arrays:
     /// - vertices: [x,y,0, x,y,0, x,y,0, ...] (3 corner vertices per bird)
     /// - colors:   [r,g,b, r,g,b, r,g,b, ...] (per vertex)
     pub fn step_collect_geometry(
@@ -141,37 +183,18 @@ impl Flock {
         width: f32,
         height: f32,
         time_step: f32,
+        frames: f32,
     ) -> (Vec<f32>, Vec<f32>) {
         let num_birds = self.birds.len();
         let mut vertices: Vec<f32> = Vec::with_capacity(num_birds * 9);
         let mut colors: Vec<f32> = Vec::with_capacity(num_birds * 9);
-        let mut new_flock: Vec<Bird> = Vec::with_capacity(num_birds);
-
-        for mut bird in self.birds.to_vec() {
-            if let Some(cfg) = self.configs.get(&bird.config_id) {
-                bird.update_bird(&self.birds, cfg, &width, &height, &time_step);
-
-                let [v0, v1, v2] = bird.get_vertices(cfg);
-                vertices.extend_from_slice(&[v0.x, v0.y, 0., v1.x, v1.y, 0., v2.x, v2.y, 0.]);
-                colors.extend_from_slice(&[
-                    cfg.color_r,
-                    cfg.color_g,
-                    cfg.color_b,
-                    cfg.color_r,
-                    cfg.color_g,
-                    cfg.color_b,
-                    cfg.color_r,
-                    cfg.color_g,
-                    cfg.color_b,
-                ]);
-
-                new_flock.push(bird);
+        self.step(width, height, time_step, frames, |[v0, v1, v2], cfg| {
+            vertices.extend_from_slice(&[v0.x, v0.y, 0., v1.x, v1.y, 0., v2.x, v2.y, 0.]);
+            let rgb = [cfg.color_r, cfg.color_g, cfg.color_b];
+            for _ in 0..3 {
+                colors.extend_from_slice(&rgb);
             }
-        }
-
-        self.birds =
-            kd_tree::KdTree2::build_by_key(new_flock, |bird, k| OrderedFloat(bird.position[k]));
-
+        });
         (vertices, colors)
     }
 }
