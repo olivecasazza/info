@@ -3,14 +3,28 @@
 //! Provides WebHandle API with external config control via wasm_bindgen.
 
 use bevy::prelude::*;
-use bevy_core::BevyCorePlugins;
-use bevy_egui::EguiPlugin;
+use bevy::render::mesh::allocator::MeshAllocator;
+use bevy::render::mesh::PrimitiveTopology;
+use bevy::render::render_asset::RenderAssetUsages;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::view::NoFrustumCulling;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use nalgebra::Vector2;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 use crate::flock::bird_config::BirdConfig;
 use crate::flock::flock::Flock;
+
+/// Largest flock the controls allow; the bird mesh is allocated at this size.
+const MAX_BIRDS: u32 = 2000;
+/// Line-list vertices per bird: three outlines (two glows and the body) of
+/// three edges each.
+const VERTS_PER_BIRD: usize = 18;
+/// Most 60 Hz frames one rendered frame may advance the flock by, so a long
+/// stall (tab switch, GC) slows the flock down instead of teleporting it.
+const MAX_FRAMES_PER_STEP: f32 = 3.0;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared Config (accessible from both JS and Bevy)
@@ -36,7 +50,7 @@ impl Default for ExternalConfig {
     fn default() -> Self {
         Self {
             timestep: 1.0,
-            max_flock_size: 2000,
+            max_flock_size: MAX_BIRDS,
             enable_randomization: true,
             show_ui: false, // Hide egui by default when controlled externally
         }
@@ -199,8 +213,10 @@ impl WebHandle {
                         ..Default::default()
                     }),
             )
-            .add_plugins(EguiPlugin)
-            .add_plugins(BevyCorePlugins)
+            // No EguiPlugin, and so no bevy-core ThemePlugin (it only styles
+            // egui): nothing in the flock draws egui, the controls are the
+            // host page's DOM, and an idle egui still runs its pass and render
+            // node every frame.
             .add_plugins(FlockPlugin)
             .run();
 
@@ -257,7 +273,7 @@ impl WebHandle {
 
     #[wasm_bindgen(setter)]
     pub fn set_max_flock_size(&self, v: u32) {
-        EXTERNAL_CONFIG.with(|c| c.borrow_mut().max_flock_size = v.clamp(0, 2000));
+        EXTERNAL_CONFIG.with(|c| c.borrow_mut().max_flock_size = v.clamp(0, MAX_BIRDS));
         mark_config_dirty();
     }
 
@@ -339,6 +355,9 @@ impl Plugin for FlockPlugin {
             .add_systems(Update, simulation_step.after(sync_external_config))
             .add_systems(Update, render_birds.after(simulation_step))
             .add_systems(Update, mouse_spawn.after(render_birds));
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(ExtractSchedule, upload_bird_vertices);
+        }
     }
 }
 
@@ -669,30 +688,126 @@ impl RandomizationAnimation {
 // Bevy Systems
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[derive(Component)]
-struct BirdsMesh;
+/// The bird mesh's GPU side, written in place.
+///
+/// The `Mesh` asset is created once, at full capacity, and never mutated
+/// again. Mutating it makes Bevy re-extract it every frame, and on WebGL2 (no
+/// `BASE_VERTEX`) the mesh allocator then gives each re-extraction a brand-new
+/// GPU buffer: a ~1 MB buffer created and dropped per frame. Instead each frame
+/// writes its vertices straight into `bytes`, in the layout Bevy packs the mesh
+/// with, and [`upload_bird_vertices`] copies the touched prefix into the
+/// buffer the mesh already owns.
+#[derive(Resource)]
+struct BirdGeometry {
+    mesh: AssetId<Mesh>,
+    bytes: Vec<u8>,
+    /// Bytes holding birds as of this frame; the rest is zero.
+    written: usize,
+    /// Bytes to upload this frame: everything written this frame or the last
+    /// (so slots that just emptied are cleared on the GPU too).
+    upload: usize,
+}
+
+/// Bytes per vertex: position (3 × f32) then color (4 × f32), the order and
+/// packing Bevy uses for a mesh with exactly these two attributes. Checked
+/// against Bevy's own packer at startup by [`check_vertex_layout`].
+const VERTEX_BYTES: usize = 28;
+const BIRD_BYTES: usize = VERTS_PER_BIRD * VERTEX_BYTES;
+
+/// A bird mesh at full capacity. Unused slots are zero-length, fully
+/// transparent lines, so they draw nothing.
+fn bird_mesh() -> Mesh {
+    let vertices = MAX_BIRDS as usize * VERTS_PER_BIRD;
+    Mesh::new(
+        PrimitiveTopology::LineList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; vertices])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0_f32; 4]; vertices])
+}
+
+fn put_vertex(out: &mut [u8], position: [f32; 2], color: [f32; 4]) {
+    let fields = [
+        position[0],
+        position[1],
+        0.0,
+        color[0],
+        color[1],
+        color[2],
+        color[3],
+    ];
+    for (bytes, value) in out.chunks_exact_mut(4).zip(fields) {
+        bytes.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// One bird's 18 line-list vertices: the triangle outlined three times, scaled
+/// about its centroid, as two faint glows and the body.
+fn write_bird(out: &mut [u8], [v0, v1, v2]: &[Vector2<f32>; 3], rgb: [f32; 3]) {
+    let center = (v0 + v1 + v2) / 3.0;
+    let mut vertices = out.chunks_exact_mut(VERTEX_BYTES);
+    for (scale, alpha) in [(2.8, 0.12), (1.6, 0.28), (1.0, 1.0)] {
+        let scaled = |v: &Vector2<f32>| {
+            let p = center + (v - center) * scale;
+            [p.x, p.y]
+        };
+        let (a, b, c) = (scaled(v0), scaled(v1), scaled(v2));
+        let color = [rgb[0], rgb[1], rgb[2], alpha];
+        for position in [a, b, b, c, c, a] {
+            if let Some(vertex) = vertices.next() {
+                put_vertex(vertex, position, color);
+            }
+        }
+    }
+}
+
+/// [`put_vertex`] must produce exactly the bytes Bevy's packer would for the
+/// bird mesh's attributes. A Bevy upgrade that reorders or pads them must fail
+/// loudly here instead of drawing garbage.
+fn check_vertex_layout() {
+    let (position, color) = ([1.5, -2.25], [0.1, 0.2, 0.3, 0.4]);
+    let mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default())
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[position[0], position[1], 0.0]],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![color]);
+    let mut bevy = vec![0; mesh.get_vertex_buffer_size()];
+    mesh.write_packed_vertex_buffer_data(&mut bevy);
+    let mut ours = [0; VERTEX_BYTES];
+    put_vertex(&mut ours, position, color);
+    assert_eq!(
+        bevy, ours,
+        "bird vertex layout no longer matches Bevy's mesh packing"
+    );
+}
 
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
+    check_vertex_layout();
     commands.spawn(Camera2d::default());
 
-    let mesh = Mesh::new(
-        bevy::render::mesh::PrimitiveTopology::LineList,
-        bevy::render::render_asset::RenderAssetUsages::MAIN_WORLD
-            | bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
-    );
-
+    let mesh = meshes.add(bird_mesh());
     commands.spawn((
-        Mesh2d(meshes.add(mesh)),
+        Mesh2d(mesh.clone()),
         MeshMaterial2d(materials.add(ColorMaterial {
             color: Color::WHITE,
             ..Default::default()
         })),
-        BirdsMesh,
+        // The asset's bounds are computed once from the all-zero initial
+        // vertices; the birds go everywhere.
+        NoFrustumCulling,
     ));
+
+    commands.insert_resource(BirdGeometry {
+        mesh: mesh.id(),
+        bytes: vec![0; MAX_BIRDS as usize * BIRD_BYTES],
+        written: 0,
+        upload: 0,
+    });
 }
 
 fn simulation_step(time: Res<Time>, mut state: ResMut<FlockState>, windows: Query<&Window>) {
@@ -730,66 +845,66 @@ fn simulation_step(time: Res<Time>, mut state: ResMut<FlockState>, windows: Quer
 }
 
 fn render_birds(
+    time: Res<Time>,
     mut state: ResMut<FlockState>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    query: Query<&Mesh2d, With<BirdsMesh>>,
+    mut geometry: ResMut<BirdGeometry>,
 ) {
     let width = state.scene_width;
     let height = state.scene_height;
     let timestep = state.timestep;
+    // Advance by elapsed time, counted in 60 Hz frames: speed must not follow
+    // the frame rate, or every frame that misses vsync visibly slows the flock.
+    let frames = (time.delta_secs() * 60.0).min(MAX_FRAMES_PER_STEP);
 
-    let (vertices, colors) = state.flock.step_collect_geometry(width, height, timestep);
-
-    let Ok(mesh_handle) = query.get_single() else {
-        return;
-    };
-    let Some(mesh) = meshes.get_mut(&mesh_handle.0) else {
-        return;
-    };
-
-    let num_birds = vertices.len() / 9;
+    let BirdGeometry {
+        bytes,
+        written,
+        upload,
+        ..
+    } = &mut *geometry;
+    let mut num_birds = 0usize;
+    let mut slots = bytes.chunks_exact_mut(BIRD_BYTES);
+    state
+        .flock
+        .step(width, height, timestep, frames, |corners, cfg| {
+            num_birds += 1;
+            // The controls clamp the flock to MAX_BIRDS, so every bird has a slot.
+            if let Some(slot) = slots.next() {
+                write_bird(slot, corners, [cfg.color_r, cfg.color_g, cfg.color_b]);
+            }
+        });
     CURRENT_FLOCK_SIZE.with(|size| *size.borrow_mut() = num_birds);
-    let total_verts = num_birds * 18;
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
-    let mut vertex_colors: Vec<[f32; 4]> = Vec::with_capacity(total_verts);
 
-    let mut vi = 0usize;
-    let mut ci = 0usize;
-
-    while vi + 8 < vertices.len() && ci + 8 < colors.len() {
-        let v0 = [vertices[vi], vertices[vi + 1], 0.0];
-        let v1 = [vertices[vi + 3], vertices[vi + 4], 0.0];
-        let v2 = [vertices[vi + 6], vertices[vi + 7], 0.0];
-
-        let cx = (v0[0] + v1[0] + v2[0]) / 3.0;
-        let cy = (v0[1] + v1[1] + v2[1]) / 3.0;
-
-        let r = colors[ci];
-        let g = colors[ci + 1];
-        let b = colors[ci + 2];
-
-        let scale_v =
-            |v: [f32; 3], s: f32| -> [f32; 3] { [cx + (v[0] - cx) * s, cy + (v[1] - cy) * s, 0.0] };
-
-        let mut push_edges = |s: f32, a: f32| {
-            let sv0 = scale_v(v0, s);
-            let sv1 = scale_v(v1, s);
-            let sv2 = scale_v(v2, s);
-            let c = [r, g, b, a];
-            positions.extend([sv0, sv1, sv1, sv2, sv2, sv0]);
-            vertex_colors.extend([c, c, c, c, c, c]);
-        };
-
-        push_edges(2.8, 0.12);
-        push_edges(1.6, 0.28);
-        push_edges(1.0, 1.0);
-
-        vi += 9;
-        ci += 9;
+    // Slots that held birds last frame but not this one go back to invisible.
+    let now = num_birds.min(MAX_BIRDS as usize) * BIRD_BYTES;
+    if now < *written {
+        bytes[now..*written].fill(0);
     }
+    *upload = now.max(*written);
+    *written = now;
+}
 
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vertex_colors);
+/// Render world: write this frame's bird vertices into the GPU buffer the bird
+/// mesh was given when it was first extracted. One `bufferSubData` of the
+/// touched prefix into the same buffer each frame, instead of a new buffer
+/// each frame.
+fn upload_bird_vertices(
+    geometry: Extract<Option<Res<BirdGeometry>>>,
+    allocator: Res<MeshAllocator>,
+    queue: Res<RenderQueue>,
+) {
+    let Some(geometry) = geometry.as_ref() else {
+        return;
+    };
+    // None until the frame after the mesh is first extracted and allocated.
+    let Some(slice) = allocator.mesh_vertex_slice(&geometry.mesh) else {
+        return;
+    };
+    if geometry.upload == 0 {
+        return;
+    }
+    let offset = slice.range.start as u64 * VERTEX_BYTES as u64;
+    queue.write_buffer(slice.buffer, offset, &geometry.bytes[..geometry.upload]);
 }
 
 fn mouse_spawn(
