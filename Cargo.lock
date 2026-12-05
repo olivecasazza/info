@@ -704,7 +704,6 @@ dependencies = [
  "bevy_gizmos_macros",
  "bevy_image",
  "bevy_math",
- "bevy_pbr",
  "bevy_reflect",
  "bevy_render",
  "bevy_sprite",
@@ -2726,8 +2725,6 @@ name = "flock"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bevy-core",
- "bevy_egui",
  "console_error_panic_hook",
  "getrandom 0.3.4",
  "js-sys",
@@ -2738,7 +2735,6 @@ dependencies = [
  "ordered-float 2.10.1",
  "serde_json",
  "typenum",
- "ui-theme",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
