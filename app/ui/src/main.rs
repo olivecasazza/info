@@ -2401,7 +2401,7 @@ claw -w wasm1         -- sh $src/step.sh 3 8
 out=$(nix eval --raw -f nix/fanout-wasm/build-demo --arg leaves 8 root.outPath)
 nix copy --no-check-sigs --from ssh-ng://root@wasm1 $out && molt -b < $NIX_REMOTE$out/trace
 
-nix run .#fanout-wasm-build -- --count 16   # the same, timed and checked: JSON"#;
+nix run github:olivecasazza/consortium-tests#fanout-wasm-build -- --count 16   # the same, timed and checked: JSON"#;
     const INSTALL: &str = r#"nix run github:olivecasazza/consortium#claw -- -w 'node[01-16]' uptime
 cargo install consortium-cli
 pip install consortium"#;
@@ -2493,7 +2493,7 @@ task.run("node[01-16]")"#;
                     "A test fleet with no virtualization: N aarch64 Linux guests, each an "
                     a { class: "link", href: "https://github.com/pithings/unkernel", target: "_blank", "unkernel" }
                     " instance (Linux compiled to WebAssembly, aarch64 user space under an emulator) inside one Node process, sharded across worker threads. Every guest has sshd, a Nix store on its own ext4 disk, and real TCP in both directions. Lives in "
-                    a { class: "link", href: "https://github.com/olivecasazza/consortium-tests/pull/25", target: "_blank", "consortium-tests#25" }
+                    a { class: "link", href: "https://github.com/olivecasazza/consortium-tests/blob/master/doc/fanout-wasm.md", target: "_blank", "consortium-tests: doc/fanout-wasm.md" }
                     "."
                 }
                 ul {
