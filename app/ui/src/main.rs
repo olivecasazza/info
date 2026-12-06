@@ -2498,8 +2498,8 @@ task.run("node[01-16]")"#;
                 }
                 ul {
                     li { "Inbound TCP without forking unkernel: its NetStack is public API, so the harness registers a flow in the stack's connection table and sends the first SYN itself. The guest's kernel tracks it as a normal ESTABLISHED socket. Guest-to-guest connections are two such flows bridged in-process, or over a MessagePort when the guests are on different workers." }
-                    li { "Bring-up on hp02 (40 threads), 64 guests: 1.28 s to sshd-ready, against 2.93 s for fanout64's KVM microVMs on the same host." }
-                    li { "Shipping one store path to all 64 with fanout64's own per-hop nix copy: 28.7 s, against fanout64's 4.33 s. Every hop starts ssh and nix-daemon in emulated user space." }
+                    li { "Bring-up on hp02 (40 threads), 64 guests: 1.00 s to sshd-ready, against 2.93 s for fanout64's KVM microVMs on the same host." }
+                    li { "Shipping one store path to all 64 with fanout64's own per-hop nix copy: 20.4 s, against fanout64's 4.33 s. Every hop starts ssh and nix-daemon in emulated user space." }
                 }
                 p {
                     "On that fleet, consortium runs P0 of its own "
@@ -2519,22 +2519,22 @@ task.run("node[01-16]")"#;
                             tr { th { "guests" } th { "hub makespan" } th { "scatter makespan" } th { "hub: guests used" } th { "outputs that land on the host (hub / scatter)" } }
                         }
                         tbody {
-                            tr { td { "16" } td { "74.1 s" } td { "71.0 s" } td { "3" } td { "31 / 1" } }
-                            tr { td { "32" } td { "147.3 s" } td { "112.9 s" } td { "4" } td { "63 / 1" } }
-                            tr { td { "64" } td { "285.7 s" } td { "221.3 s" } td { "5" } td { "127 / 1" } }
+                            tr { td { "16" } td { "46.0 s" } td { "49.2 s" } td { "4" } td { "31 / 1" } }
+                            tr { td { "32" } td { "91.2 s" } td { "78.6 s" } td { "4-5" } td { "63 / 1" } }
+                            tr { td { "64" } td { "184.6 s" } td { "151.9 s" } td { "7" } td { "127 / 1" } }
                         }
                     }
                 }
-                p { class: "muted", "hp02, 3 runs per size, median." }
+                p { class: "muted", "hp02, 3 runs per size, median. Scatter wins by 1.16x at 32 guests and 1.22x at 64, and loses at 16. On slower guests (Alpine's Nix and OpenSSH packages instead of static builds) the hub took 74.1, 147.3 and 285.7 s and the ratios were 1.04x, 1.31x and 1.29x: how much scatter wins depends on what one remote action costs." }
                 ul {
                     li {
                         "Nix starts remote builds one at a time. "
                         a { class: "link", href: "https://github.com/NixOS/nix/blob/master/src/libstore/build/derivation-building-goal.cc", target: "_blank", "tryBuildHook" }
                         " blocks the requester until the build hook replies, and the "
                         a { class: "link", href: "https://github.com/NixOS/nix/blob/master/src/nix/build-remote/build-remote.cc", target: "_blank", "hook" }
-                        " finishes its SSH connect() before it sends # accept. Here one dispatch takes 1.56 to 1.59 s, so hub mode keeps only 3 to 5 guests busy, however many builders are listed."
+                        " finishes its SSH connect() before it sends # accept. Here one dispatch takes 0.92 to 0.94 s (1.56 to 1.59 s on the slower guests), so hub mode keeps only 4 to 7 guests busy, however many builders are listed."
                     }
-                    li { "A relay is the wrong tool for a few kilobytes. cascade-copy moves the 5.6 KB graph source in log2 rounds, and every hop pays ssh and nix-daemon startup on an emulated guest: 18.6 s at 16 guests. An earlier version pushed from the host to every guest in a single round, which took 5.2 s at 16 guests and 38.5 s at 64, where the relay took 33.5 s. That's why scatter only barely wins at 16." }
+                    li { "A relay is the wrong tool for a few kilobytes. cascade-copy moves the 5.6 KB graph source in log2 rounds, and every hop pays ssh and nix-daemon startup on an emulated guest: 12.1 s at 16 guests, 20.8 s at 64. That's why scatter loses at 16." }
                     li { "Each level waits for its slowest guest. One claw per level is a static plan with a barrier between levels; the spec adds work stealing on top." }
                     li { "Testing consortium found a stale pin. consortium-tests pinned 0.3.0, whose claw -b printed a blank line after every line of SSH output. Master had already fixed it in #46, so the pin moved to ff291e7, and fanout64 re-ran green." }
                     li { "Busybox sort accepts -m but has no merge mode, so it re-sorts everything: 24.2 s against 5.8 s for a two-way merge in awk, on 128k lines in one guest. The merges run in awk." }
