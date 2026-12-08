@@ -128,6 +128,10 @@ pub(crate) fn reduce_workspace_event<K: PanelKind>(
     {
         log_layout_error("save layout", workspace.storage_key, &error);
     }
+    // Release the borrow first: the viewport observer handles this resize
+    // by reducing into the same workspace, and a held write guard panics
+    // it (AlreadyBorrowed).
+    drop(snapshot);
     // Gesture-only frames (lift, retarget, landing) move no panel's slot.
     if changed && reduction.phase != Some(ChangePhase::Transient) {
         if let Some(window) = web_sys::window() {
