@@ -20,7 +20,7 @@ bevy = { version = "0.15", default-features = false, features = [
 ] }
 
 # egui integration
-bevy_egui = "0.32"
+bevy_egui = "0.33"
 
 # Shared UI theme
 ui-theme = { path = "../ui-theme" }
